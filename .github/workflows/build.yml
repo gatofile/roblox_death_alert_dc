@@ -2,7 +2,7 @@ name: Windows release
 on:
   push:
     branches: [main]
-    paths: ['app.py', 'detector.py', 'test_detector.py', '.github/workflows/build.yml']
+    paths: ['app.py', 'detector.py', 'test_detector.py', 'services.py', 'test_services.py', '.github/workflows/build.yml']
   workflow_dispatch:
 permissions:
   contents: write
@@ -15,19 +15,21 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install pillow numpy pyinstaller
-      - run: python -m py_compile app.py detector.py
-      - run: python -m unittest -v test_detector
-      - run: pyinstaller --clean --onefile --windowed --name RobloxDeathAlert-0.2.00 app.py
+      - run: python -m py_compile app.py detector.py services.py
+      - run: python -m unittest -v test_detector test_services
+      - run: python app.py --smoke-test
+      - run: pyinstaller --clean --onefile --windowed --name RobloxDeathAlert-0.2.01 app.py
       - uses: actions/upload-artifact@v4
         with:
-          name: RobloxDeathAlert-0.2.00
-          path: dist/RobloxDeathAlert-0.2.00.exe
+          name: RobloxDeathAlert-0.2.01
+          path: dist/RobloxDeathAlert-0.2.01.exe
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.2.00
-          name: Roblox Death Alert 0.2.00
-          files: dist/RobloxDeathAlert-0.2.00.exe
+          tag_name: v0.2.01
+          name: Roblox Death Alert 0.2.01
+          files: dist/RobloxDeathAlert-0.2.01.exe
           body: |
             Detects the blue hotbar selection in any slot of a focused Roblox window.
-            Pings your Discord user after no selection is seen for the configured delay.
+            Pings @everyone via the Discord webhook; no Discord user ID required.
+            Redesigned interface and automatic GitHub release checks on launch.
             Requires the Roblox window to be visible and an item to have been selected initially.

@@ -7,12 +7,13 @@ import threading
 import time
 import tkinter as tk
 from tkinter import ttk
-import urllib.parse
-import urllib.request
+import sys
+import queue
+import webbrowser
+from services import VERSION, validate, send, check_update
 from PIL import ImageGrab
 from detector import selection_box, Monitor
 
-VERSION = "0.2.00"
 DATA = Path(os.getenv("APPDATA", str(Path.home()))) / "RobloxDeathAlert"
 
 
@@ -64,25 +65,6 @@ def capture():
     return frame
 
 
-def validate(url, user):
-    parsed = urllib.parse.urlparse(url)
-    parts = parsed.path.strip("/").split("/")
-    if (parsed.scheme != "https" or parsed.netloc not in ("discord.com", "discordapp.com")
-            or len(parts) != 4 or parts[:2] != ["api", "webhooks"] or not parts[2].isdigit() or not parts[3]):
-        raise ValueError("Enter a valid Discord webhook URL")
-    if not user.isascii() or not user.isdigit():
-        raise ValueError("Enter your numeric Discord user ID")
-
-
-def send(url, user, msg):
-    validate(url, user)
-    payload = json.dumps({"content": f"<@{user}> {msg}", "allowed_mentions": {"parse": [], "users": [user]}}).encode()
-    req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json", "User-Agent": "RobloxDeathAlert/"+VERSION}, method="POST")
-    with urllib.request.urlopen(req, timeout=10) as response:
-        if not 200 <= response.status < 300:
-            raise RuntimeError("Discord rejected the alert")
-
-
 def main():
     try:
         ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
@@ -103,54 +85,101 @@ def main():
     try: cfg = json.loads((DATA/"settings.json").read_text())
     except (OSError, ValueError): cfg = {}
     root = tk.Tk()
-    root.title("Roblox Death Alert "+VERSION)
-    root.geometry("480x390")
-    root.minsize(440, 350)
-    root.configure(bg="#171923")
+    root.title("Roblox Death Alert")
+    root.geometry("555x530")
+    root.minsize(510, 520)
+    root.configure(bg="#10141e")
+    bg, card, border = "#10141e", "#1a2331", "#2c394b"
+    ink, muted, accent = "#f3f6fc", "#a4b2c7", "#6a9dff"
     style = ttk.Style(root)
     style.theme_use("clam")
-    style.configure("TFrame", background="#171923")
-    style.configure("TLabel", background="#171923", foreground="#eeeeee", font=("Segoe UI", 10))
-    style.configure("Title.TLabel", font=("Segoe UI", 19, "bold"))
-    style.configure("TButton", font=("Segoe UI", 10), padding=6)
-    panel = ttk.Frame(root, padding=20)
-    panel.pack(fill="both", expand=True)
-    ttk.Label(panel, text="Roblox Death Alert", style="Title.TLabel").pack(anchor="w")
-    ttk.Label(panel, text="Discord webhook URL").pack(anchor="w", pady=(14,4))
-    web = tk.StringVar(value=cfg.get("webhook", ""))
-    ttk.Entry(panel, textvariable=web, show="•").pack(fill="x")
-    ttk.Label(panel, text="Discord user ID").pack(anchor="w", pady=(10,4))
-    uid = tk.StringVar(value=cfg.get("user",""))
-    ttk.Entry(panel, textvariable=uid).pack(fill="x")
-    ttk.Label(panel, text="Alert delay (seconds)").pack(anchor="w", pady=(10,4))
-    delay = tk.StringVar(value=str(cfg.get("delay",3)))
-    ttk.Spinbox(panel, from_=1, to=60, textvariable=delay, width=8).pack(anchor="w")
-    status = tk.StringVar(value="Idle — select an item in Roblox before monitoring.")
+    style.configure("Field.TEntry", fieldbackground="#111a28", foreground=ink,
+                    insertcolor=ink, bordercolor=border, lightcolor=border,
+                    darkcolor=border, padding=10, font=("Segoe UI", 11))
+    style.configure("Field.TSpinbox", fieldbackground="#111a28", foreground=ink,
+                    insertcolor=ink, bordercolor=border, lightcolor=border,
+                    darkcolor=border, arrowsize=14, padding=8)
+    for name,color,fg,hover in [("Primary","#5d8ff3","#0e1728","#80a8ff"),
+                                 ("Secondary","#2a394f",ink,"#384b64")]:
+        style.configure(name+".TButton", background=color, foreground=fg,
+                        bordercolor=color, lightcolor=color, darkcolor=color,
+                        padding=(12,9), font=("Segoe UI", 10, "bold"), anchor="center")
+        style.map(name+".TButton", background=[("disabled","#202b39"),("active",hover)],
+                  foreground=[("disabled","#738197")])
+    def label(parent, text="", *, size=10, color=ink, bold=False, background=bg, **kw):
+        return tk.Label(parent,text=text,bg=background,fg=color,font=("Segoe UI",size,"bold" if bold else "normal"),anchor="w",**kw)
+    shell=tk.Frame(root,bg=bg,padx=22,pady=18)
+    shell.pack(fill="both",expand=True)
+    header=tk.Frame(shell,bg=bg); header.pack(fill="x")
+    emblem=tk.Canvas(header,width=43,height=43,bg=bg,highlightthickness=0)
+    emblem.pack(side="left",padx=(0,12))
+    emblem.create_rectangle(2,2,41,41,fill="#283e67",outline="",width=0)
+    emblem.create_polygon(13,11,30,11,33,16,30,28,21,34,12,28,9,16,fill="#86adff",outline="")
+    emblem.create_line(16,21,20,25,27,17,fill="#172b50",width=3,capstyle="round",joinstyle="round")
+    headings=tk.Frame(header,bg=bg);headings.pack(side="left",fill="x",expand=True)
+    label(headings,"Roblox Death Alert",size=21,bold=True).pack(anchor="w")
+    label(headings,"Hotbar monitor  •  Discord notifications",color=muted,size=10).pack(anchor="w")
+    label(header,"v"+VERSION,color=muted,size=10).pack(side="right",anchor="n",pady=4)
+    panel=tk.Frame(shell,bg=card,padx=17,pady=15,highlightbackground=border,highlightthickness=1)
+    panel.pack(fill="x",pady=(18,12))
+    label(panel,"Discord webhook",size=12,bold=True,background=card).pack(anchor="w")
+    label(panel,"Alerts mention @everyone in the webhook channel.",size=10,color=muted,background=card).pack(anchor="w",pady=(3,9))
+    web=tk.StringVar(value=cfg.get("webhook",""))
+    entryrow=tk.Frame(panel,bg=card);entryrow.pack(fill="x")
+    webentry=ttk.Entry(entryrow,textvariable=web,show="•",style="Field.TEntry")
+    webentry.pack(side="left",fill="x",expand=True)
+    def toggle_show():
+        show = bool(webentry.cget("show"))
+        webentry.configure(show="" if show else "•")
+        show_btn.configure(text="Hide" if show else "Show")
+    show_btn=ttk.Button(entryrow,text="Show",command=toggle_show,style="Secondary.TButton",width=6)
+    show_btn.pack(side="left",padx=(8,0))
+    delayrow=tk.Frame(panel,bg=card);delayrow.pack(fill="x",pady=(14,0))
+    labels=tk.Frame(delayrow,bg=card);labels.pack(side="left",fill="x",expand=True)
+    label(labels,"Alert delay",bold=True,background=card).pack(anchor="w")
+    label(labels,"Seconds without a selected item",color=muted,size=9,background=card).pack(anchor="w")
+    delay=tk.StringVar(value=str(cfg.get("delay",3)))
+    ttk.Spinbox(delayrow,from_=1,to=60,textvariable=delay,width=5,style="Field.TSpinbox").pack(side="right")
+    monitorcard=tk.Frame(shell,bg=card,padx=17,pady=13,highlightbackground=border,highlightthickness=1)
+    monitorcard.pack(fill="x")
+    line=tk.Frame(monitorcard,bg=card);line.pack(fill="x")
+    label(line,"Monitoring status",bold=True,background=card,size=12).pack(side="left")
+    state=tk.StringVar(value="IDLE")
+    pill=label(line,textvariable=state,color="#a4b2c7",background=card,bold=True,size=9)
+    pill.pack(side="right")
+    status=tk.StringVar(value="Start monitoring, then select an item in Roblox.")
+    label(monitorcard,textvariable=status,color=muted,background=card,wraplength=460,justify="left").pack(anchor="w",pady=(6,0))
+    test_status=tk.StringVar(value="")
     stop = threading.Event()
-    messages = __import__("queue").Queue()
+    messages = queue.Queue()
+    update_messages = queue.Queue()
     worker = None
     def inputs():
-        url, user = web.get().strip(), uid.get().strip()
-        validate(url, user)
+        url = web.get().strip()
+        validate(url)
         seconds = float(delay.get())
         if not 1 <= seconds <= 60:
             raise ValueError("Choose a delay between 1 and 60 seconds")
-        (DATA/"settings.json").write_text(json.dumps({"webhook":url,"user":user,"delay":seconds}))
-        return url, user, seconds
+        (DATA/"settings.json").write_text(json.dumps({"webhook":url,"delay":seconds}))
+        return url, seconds
     def test():
-        try: url,user,_ = inputs()
-        except (ValueError,OSError) as exc: status.set(str(exc)); return
+        try: url,_ = inputs()
+        except (ValueError,OSError) as exc: test_status.set(str(exc)); return
+        test_btn.configure(state="disabled")
+        test_status.set("Sending @everyone test…")
         def run():
-            try: send(url,user,"Test notification from Roblox Death Alert."); messages.put("Test notification sent.")
-            except Exception: messages.put("Test failed — check webhook and connection.")
+            try: send(url,"Test notification from Roblox Death Alert."); update_messages.put(("test","Test notification sent."))
+            except Exception: update_messages.put(("test","Test failed — check webhook and connection."))
         threading.Thread(target=run,daemon=True).start()
     def start():
         nonlocal worker
         if worker and worker.is_alive(): return
-        try: url,user,seconds=inputs()
+        try: url,seconds=inputs()
         except (ValueError,OSError) as exc: status.set(str(exc)); return
         stop.clear()
         start_btn.configure(state="disabled")
+        stop_btn.configure(state="normal")
+        state.set("WAITING")
         status.set("Monitoring — switch to Roblox and select any item.")
         def run():
             monitor = Monitor(seconds)
@@ -176,7 +205,7 @@ def main():
                         messages.put("No item selected • confirming…")
                     if due and now>=retry_at and not stop.is_set():
                         try:
-                            send(url,user,"⚠️ No hotbar item selected — you may have died in Roblox!")
+                            send(url,"⚠️ No hotbar item selected — you may have died in Roblox!")
                             monitor.delivered()
                             messages.put("Discord alert sent • waiting for reselection")
                         except Exception:
@@ -189,17 +218,73 @@ def main():
     def halt():
         stop.set()
         status.set("Stopping…")
-    buttons=ttk.Frame(panel); buttons.pack(fill="x",pady=(14,9))
-    start_btn=ttk.Button(buttons,text="Start",command=start);start_btn.pack(side="left",expand=True,fill="x")
-    ttk.Button(buttons,text="Stop",command=halt).pack(side="left",expand=True,fill="x",padx=5)
-    ttk.Button(buttons,text="Test Discord",command=test).pack(side="left",expand=True,fill="x")
-    ttk.Label(panel,textvariable=status,wraplength=430,foreground="#a8eac0").pack(anchor="w",pady=8)
+        stop_btn.configure(state="disabled")
+    buttons=tk.Frame(shell,bg=bg);buttons.pack(fill="x",pady=(12,4))
+    start_btn=ttk.Button(buttons,text="Start monitoring",command=start,style="Primary.TButton")
+    start_btn.pack(side="left",expand=True,fill="x")
+    stop_btn=ttk.Button(buttons,text="Stop",command=halt,style="Secondary.TButton",state="disabled")
+    stop_btn.pack(side="left",padx=8)
+    test_btn=ttk.Button(buttons,text="Test Discord",command=test,style="Secondary.TButton")
+    test_btn.pack(side="left")
+    label(shell,textvariable=test_status,color=muted,size=9).pack(anchor="w")
+    footer=tk.Frame(shell,bg=bg);footer.pack(side="bottom",fill="x")
+    update_text=tk.StringVar(value="Checking for updates…")
+    label(footer,textvariable=update_text,color=muted,size=9).pack(side="left",fill="x",expand=True)
+    update_url=None
+    def open_update():
+        if update_url:
+            webbrowser.open(update_url)
+    def launch_update_check():
+        check_btn.configure(state="disabled")
+        update_text.set("Checking for updates…")
+        def run():
+            try: update_messages.put(("update",check_update()))
+            except Exception: update_messages.put(("update_error",None))
+        threading.Thread(target=run,daemon=True).start()
+    check_btn=ttk.Button(footer,text="Check",command=launch_update_check,style="Secondary.TButton")
+    check_btn.pack(side="right")
+    download_btn=ttk.Button(footer,text="Download update",command=open_update,style="Primary.TButton")
     def poll():
+        nonlocal update_url
         while not messages.empty():
             msg=messages.get_nowait()
-            if msg is None: start_btn.configure(state="normal");status.set("Stopped.")
-            else: status.set(msg)
+            if msg is None:
+                start_btn.configure(state="normal");stop_btn.configure(state="disabled")
+                state.set("IDLE");pill.configure(fg=muted);status.set("Stopped.")
+            else:
+                status.set(msg)
+                if "Paused" in msg or "Waiting" in msg or "Detecting" in msg:
+                    state.set("WAITING");pill.configure(fg="#f4c679")
+                elif "sent" in msg.lower():
+                    state.set("ALERT SENT");pill.configure(fg="#f4c679")
+                elif "failed" in msg.lower():
+                    state.set("RETRYING");pill.configure(fg="#ff9191")
+                elif "No item" in msg:
+                    state.set("CONFIRMING");pill.configure(fg="#f4c679")
+                else:
+                    state.set("ACTIVE");pill.configure(fg="#82deb0")
+        while not update_messages.empty():
+            kind,value=update_messages.get_nowait()
+            if kind=="test":
+                test_status.set(value);test_btn.configure(state="normal")
+            else:
+                check_btn.configure(state="normal")
+                if kind=="update_error":
+                    update_text.set("Update check unavailable")
+                elif value:
+                    version,update_url=value
+                    update_text.set(f"Version {version} available")
+                    if not download_btn.winfo_ismapped(): download_btn.pack(side="right",padx=(0,6))
+                else:
+                    update_url=None;download_btn.pack_forget();update_text.set("You're up to date")
         root.after(100,poll)
+    if "--smoke-test" in sys.argv:
+        root.update_idletasks()
+        if shell.winfo_reqheight() > root.winfo_height():
+            raise RuntimeError("Window contents exceed its height")
+        root.after(200,root.destroy)
+    else:
+        root.after(100,launch_update_check)
     root.protocol("WM_DELETE_WINDOW",lambda:(stop.set(),root.destroy()))
     poll()
     root.mainloop()
